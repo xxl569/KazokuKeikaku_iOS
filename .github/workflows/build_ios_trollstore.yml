@@ -1,0 +1,151 @@
+name: Build Kazoku Keikaku iOS TrollStore IPA
+
+on:
+  push:
+    branches:
+      - kazoku-keikaku-ios
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.3-stable"
+  GODOT_TEMPLATES_DIR_NAME: "4.3.stable"
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+  APP_NAME: "KazokuKeikaku_iOS"
+
+jobs:
+  build_ios_ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust & aarch64-apple-ios target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-ios-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-ios-
+
+      - name: Build Rust iOS arm64 static library
+        run: |
+          set -euo pipefail
+          export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}"
+          cargo rustc --lib --release --target aarch64-apple-ios -p kazoku_bridge --crate-type staticlib
+          mkdir -p project/bin/ios artifacts reports
+          cp -f target/aarch64-apple-ios/release/libkazoku_bridge.a project/bin/ios/libkazoku_bridge.a
+          cp -f target/aarch64-apple-ios/release/libkazoku_bridge.a artifacts/libkazoku_bridge.a
+          lipo -info project/bin/ios/libkazoku_bridge.a
+          # 防坑 27：pipefail 下严禁裸 | head，避免 SIGPIPE(141)
+          (nm -gU project/bin/ios/libkazoku_bridge.a 2>/dev/null || true) | grep -q "gdext_rust_init"
+          echo "[PASS] libkazoku_bridge.a verified with gdext_rust_init"
+
+      - name: Install Godot 4.3 & iOS Export Templates
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/godot_cache" "${HOME}/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATES_DIR_NAME}"
+          GODOT_ZIP="${HOME}/godot_cache/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          TPZ_FILE="${HOME}/godot_cache/Godot_v${GODOT_VERSION}_export_templates.tpz"
+
+          curl -fSL -o "${GODOT_ZIP}" "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q -o "${GODOT_ZIP}" -d "${HOME}/godot_cache"
+
+          curl -fSL -o "${TPZ_FILE}" "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -q -o "${TPZ_FILE}" -d "${HOME}/godot_cache/tpz_extract"
+          cp -R "${HOME}/godot_cache/tpz_extract/templates/." "${HOME}/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATES_DIR_NAME}/"
+
+          GODOT_BIN="${HOME}/godot_cache/Godot.app/Contents/MacOS/Godot"
+          chmod +x "${GODOT_BIN}"
+          echo "GODOT_BIN=${GODOT_BIN}" >> "${GITHUB_ENV}"
+          "${GODOT_BIN}" --version
+
+      - name: Install Procursus ldid
+        run: |
+          set -euo pipefail
+          LDID_BIN="${HOME}/godot_cache/ldid"
+          if curl -fSL -o "${LDID_BIN}" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_macosx_x86_64"; then
+            chmod +x "${LDID_BIN}"
+          else
+            brew install ldid
+            LDID_BIN="$(which ldid)"
+          fi
+          echo "LDID_BIN=${LDID_BIN}" >> "${GITHUB_ENV}"
+          "${LDID_BIN}" 2>&1 | grep -m 1 -i "usage" || true
+
+      - name: Export Godot iOS Xcode Project & PCK
+        run: |
+          set -euo pipefail
+          mkdir -p project/build/ios artifacts reports
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --import --quit || true
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --export-release "iOS" "build/ios/${APP_NAME}.xcodeproj"
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --export-pack "iOS" "${PWD}/artifacts/${APP_NAME}.pck"
+          ls -lh "${PWD}/artifacts/${APP_NAME}.pck"
+
+      - name: Build App via xcodebuild (arm64, unsigned, -force_load)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "project/build/ios/${APP_NAME}.xcodeproj" \
+            -scheme "${APP_NAME}" \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath project/build/ios/derived \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEAD_CODE_STRIPPING=NO \
+            STRIP_INSTALLED_PRODUCT=NO \
+            IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}" \
+            OTHER_LDFLAGS='$(inherited) -force_load $(PROJECT_DIR)/../../bin/ios/libkazoku_bridge.a' \
+            build
+
+          APP_DIR="project/build/ios/derived/Build/Products/Release-iphoneos/${APP_NAME}.app"
+          test -d "${APP_DIR}"
+          (nm -gU "${APP_DIR}/${APP_NAME}" 2>/dev/null || true) | grep -qE " T _?gdext_rust_init$"
+          echo "[PASS] App binary verified with global T _gdext_rust_init"
+          MINOS="$(otool -l "${APP_DIR}/${APP_NAME}" | awk '/minos/{print $2; exit}')"
+          echo "[INFO] Mach-O minos=${MINOS}"
+          python3 -c "import sys; v=tuple(int(x) for x in '${MINOS}'.split('.') if x.isdigit()); sys.exit(0 if (v and v <= (15, 0)) else 1)"
+          echo "[PASS] Mach-O minos (${MINOS}) <= 15.0 verified"
+
+      - name: Package, Sign & Verify TrollStore IPA
+        run: |
+          set -euo pipefail
+          APP_DIR="project/build/ios/derived/Build/Products/Release-iphoneos/${APP_NAME}.app"
+          python3 tools/package_trollstore_ipa.py package \
+            --app-dir "${APP_DIR}" \
+            --pck "${PWD}/artifacts/${APP_NAME}.pck" \
+            --ldid "${LDID_BIN}" \
+            --entitlements "${PWD}/Entitlements_TrollStore.plist" \
+            --out-shell "${PWD}/artifacts/${APP_NAME}_Shell.zip" \
+            --output "${PWD}/artifacts/${APP_NAME}_TrollStore.ipa" \
+            --report "${PWD}/reports/ipa_report.json"
+
+          python3 tools/package_trollstore_ipa.py verify-ipa \
+            --ipa "${PWD}/artifacts/${APP_NAME}_TrollStore.ipa" \
+            --report "${PWD}/reports/ipa_report.json"
+          ls -lh artifacts/ reports/
+
+      - name: Upload iOS TrollStore Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KazokuKeikaku_iOS_TrollStore
+          path: |
+            artifacts/KazokuKeikaku_iOS_TrollStore.ipa
+            artifacts/KazokuKeikaku_iOS_Shell.zip
+            artifacts/KazokuKeikaku_iOS.pck
+            artifacts/libkazoku_bridge.a
+            reports/ipa_report.json
+          retention-days: 14

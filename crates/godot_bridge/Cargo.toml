@@ -1,0 +1,12 @@
+[package]
+name = "kazoku_bridge"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+kazoku_core = { path = "../core" }
+godot.workspace = true
+serde_json.workspace = true

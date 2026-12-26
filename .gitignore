@@ -1,0 +1,30 @@
+# 构建缓存与 Rust 编译产物（前导斜杠严防误伤 crates/ 源码，防坑 26）
+/target/
+/build/ios/
+/artifacts/
+/reports/
+/saves/
+/saves_win/
+/project/.godot/
+/project/build/
+/project/bin/*.dll
+/project/bin/*.pdb
+/project/bin/*.lib
+/project/bin/ios/*.a
+
+# BYOA 外置游戏封包与大体积媒体严禁入库
+/Archive/
+/patch/
+/movie/
+/kazoku_keikaku_BYOA/
+*.ipa
+*.pck
+*.ogv
+*.dat
+*.arc
+
+# 系统与 Python 缓存
+.DS_Store
+Thumbs.db
+**/__pycache__/
+*.pyc

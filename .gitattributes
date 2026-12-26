@@ -1,0 +1,9 @@
+*.bat text eol=crlf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.py text eol=lf
+*.rs text eol=lf
+*.gd text eol=lf
+*.cfg text eol=lf
+*.plist text eol=lf
